@@ -8,6 +8,7 @@
 #include "backend.h"
 #include "config.h"
 #include "printer.h"
+#include "updater.h"
 
 static Config config;
 static Printer printer;
@@ -240,7 +241,7 @@ void setup() {
 void loop() {
   constexpr uint32_t HEARTBEAT_MS = 15000, RETRY_MS = 5000;
   static uint32_t lastHeartbeat = millis() - HEARTBEAT_MS;
-  static bool online = false;
+  static bool online = false, updateChecked = false;
 
   if (online != (wifi.run() == WL_CONNECTED)) {  // (re)connects to the strongest known network
     online = !online;
@@ -250,6 +251,10 @@ void loop() {
   if (!online) {
     delay(200);
     return;
+  }
+  if (!updateChecked) {  // once per boot, before the first job
+    updateChecked = true;
+    checkForUpdate();
   }
 
   if (printerChanged.exchange(false) || millis() - lastHeartbeat >= HEARTBEAT_MS) {

@@ -34,6 +34,7 @@ PlatformIO + Arduino-ESP32 3.x (ESP-IDF 5.4), board ESP32-S3-DevKitC-1.
 - `src/printer.*` – PT-P700 over the S3's USB OTG port in host mode (ESP-IDF USB host library): hotplug, status request `ESC i S`, sending jobs, waiting for "printing completed".
 - `src/backend.*` – HTTPS client (TLS verified against the built-in root CA bundle): heartbeat, long-poll for jobs, claim/report.
 - `src/config.*` – loads `/config.json`.
+- `src/updater.*` – installs `firmware.bin` from GitHub on boot, see [Updates](#updates).
 - `src/main.cpp` – main loop: heartbeat every 15 s and on printer changes, then fetch → check printer → claim → print → report. A separate task checks the printer over USB every second for the LED.
 
 ## Credentials / config
@@ -56,6 +57,15 @@ If `pio` is not found, use `~/.platformio/penv/bin/pio` or add that folder to yo
 `token` is the device secret that the backend issues for this `printerId`.
 
 The loader takes any `fs::FS`. To read the config from an SD card instead, replace `LittleFS` in `setup()` with `SD` (plus `SD.begin(csPin)`).
+
+## Updates
+
+Like the screen, the printer takes its software from this repo. Every `pio run` copies the build to `firmware.bin` in the repo root ([tools/copy_firmware.py](tools/copy_firmware.py)): commit it together with the code. On every boot, once on Wi-Fi, the ESP reads the header of `firmware.bin` on GitHub (`main`). If that build changed since its last check, it downloads it over HTTPS into the other app partition (OTA) and restarts. The config in LittleFS stays as it is. So a push reaches the printer at its next power-on (GitHub's raw files may lag up to 5 minutes).
+
+- Build right before committing, so `firmware.bin` matches the code.
+- A build flashed over USB stays until `firmware.bin` changes on GitHub, so testing on the desk works. The very first boot only notes GitHub's build.
+- A firmware that crashes at boot or never reaches Wi-Fi can't update itself any more: flash a fixed one over USB.
+- The repo must stay public, as the ESP downloads without a login.
 
 ## Testing without the backend
 
