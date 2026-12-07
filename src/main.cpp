@@ -29,11 +29,12 @@ static std::atomic<bool> printerChanged = false;
 struct Result {
   String jobId;
   const char *error;  // nullptr = printed
+  uint16_t printed = 0;  // labels completed before the error
 };
 static std::optional<Result> pending;
 
 static void handle(const Job &job) {
-  Serial.printf("Job %s: %u bytes\n", job.id.c_str(), job.len);
+  Serial.printf("Job %s: %u bytes, %u labels\n", job.id.c_str(), job.len, job.labels);
   if (!job.data) {
     pending = Result{job.id, "JOB_TOO_LARGE"};
     led = Led::Error;
@@ -60,8 +61,8 @@ static void handle(const Job &job) {
     led = httpLed(code);
     return;
   }
-  const char *error = printer.print(job.data.get(), job.len);
-  pending = Result{job.id, error};
+  auto [error, printed] = printer.print(job.data.get(), job.len, job.labels);
+  pending = Result{job.id, error, printed};
   led = error ? Led::Printer : Led::Done;
 }
 
@@ -167,7 +168,7 @@ static void testPrint(const char *configError) {
   }
   job.push_back(0x1A);  // print with feeding
 
-  const char *error = printer.print(job.data(), job.size());
+  const char *error = printer.print(job.data(), job.size(), 1).error;
   Serial.printf("Test print: %s\n", error ? error : "printed");
 }
 
@@ -261,8 +262,8 @@ void loop() {
 
   if (pending) {
     const char *error = pending->error;
-    int code = backend.report(pending->jobId, error ? "failed" : "printed", error);
-    Serial.printf("Job %s %s: HTTP %d\n", pending->jobId.c_str(), error ? error : "printed", code);
+    int code = backend.report(pending->jobId, error ? "failed" : "printed", error, pending->printed);
+    Serial.printf("Job %s %s (%u printed): HTTP %d\n", pending->jobId.c_str(), error ? error : "printed", pending->printed, code);
     if (code == 200 || code == 404 || code == 409) pending.reset();  // 404/409: the backend will never accept it
     else delay(RETRY_MS);
     return;

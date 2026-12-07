@@ -2,8 +2,9 @@
 """Minimal stand-in for the printing backend (see PROTOCOL.md), for testing the ESP on the LAN.
 
 Run it, set "server" in data/config.json to the printed URL and upload it (pio run -t uploadfs).
-Logs every heartbeat and job report. Queue a label by dropping a .bin file (PT-P700 command stream)
-into jobs/, or press Enter to queue a generated test label for the tape width from the last heartbeat.
+Logs every heartbeat and job report. Queue a job by dropping a .bin file (PT-P700 command stream)
+into jobs/, or press Enter to queue a generated test label for the tape width from the last heartbeat
+(type a number first, e.g. 2 + Enter, for a multi-label job with that many pages).
 No auth, no TLS, one printer: for testing only.
 """
 import json
@@ -35,20 +36,23 @@ def queued():
     return min(files, key=lambda f: f.stat().st_mtime, default=None)
 
 
-def test_label(width_mm, length=180):
-    """Framed stripe pattern, same command stream as the firmware's boot test print."""
+def test_label(width_mm, pages=1, length=180):
+    """Framed stripe pattern, one page per label, like the firmware's boot test print."""
     pins = {4: (24, 52), 6: (32, 48), 9: (50, 39), 12: (70, 29), 18: (112, 8), 24: (128, 0)}
     dots, offset = pins[width_mm]
     out = bytearray(100) + b"\x1b@" + b"\x1bia\x01"  # invalidate, initialize, raster mode
-    out += b"\x1biz\x84\x00" + bytes([width_mm, 0]) + length.to_bytes(4, "little") + b"\x00\x00"  # print info
-    out += b"\x1biM\x40" + b"\x1biK\x08" + b"\x1bid\x0e\x00" + b"M\x02"  # auto cut, no chain, margin, PackBits
-    for x in range(length):
-        line = bytearray(16)
-        for y in range(dots):
-            if x < 3 or x >= length - 3 or y < 3 or y >= dots - 3 or (x + y) % 24 < 3:
-                line[(offset + y) // 8] |= 0x80 >> ((offset + y) % 8)
-        out += b"G\x11\x00\x0f" + line  # one literal PackBits run of 16 bytes
-    return bytes(out + b"\x1a")  # print with feeding
+    for page in range(pages):
+        out += b"\x1biz\x84\x00" + bytes([width_mm, 0]) + length.to_bytes(4, "little")  # print info ...
+        out += bytes([page > 0, 0])  # ... page: 0 = first, 1 = other
+        out += b"\x1biM\x40" + b"\x1biK\x08" + b"\x1bid\x0e\x00" + b"M\x02"  # auto cut, no chain, margin, PackBits
+        for x in range(length):
+            line = bytearray(16)
+            for y in range(dots):
+                if x < 3 or x >= length - 3 or y < 3 or y >= dots - 3 or (x + y) % 24 < 3:
+                    line[(offset + y) // 8] |= 0x80 >> ((offset + y) % 8)
+            out += b"G\x11\x00\x0f" + line  # one literal PackBits run of 16 bytes
+        out += b"\x1a" if page == pages - 1 else b"\x0c"  # last: print with feeding, else without
+    return bytes(out)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -73,8 +77,11 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(0.5)
         if not job:
             return self.reply(204)
-        log(f"job {job.name}: handed out ({job.stat().st_size} bytes)")
-        self.reply(200, job.read_bytes(), {"X-Job-Id": job.name, "Content-Type": "application/octet-stream"})
+        data = job.read_bytes()
+        labels = max(data.count(b"\x1biz"), 1)  # one print information command per page (raster bytes could fake one)
+        log(f"job {job.name}: handed out ({len(data)} bytes, {labels} labels)")
+        self.reply(200, data, {"X-Job-Id": job.name, "X-Label-Count": str(labels),
+                               "Content-Type": "application/octet-stream"})
 
     def do_POST(self):
         global tape_mm
@@ -102,7 +109,8 @@ class Handler(BaseHTTPRequestHandler):
                 states.pop(job_id, None)
             else:
                 code = 400
-        log(f"job {job_id}: {status}{' ' + body['error'] if body.get('error') else ''} -> HTTP {code}")
+        error = f" {body['error']}, {body.get('printed')} printed" if body.get("error") else ""
+        log(f"job {job_id}: {status}{error} -> HTTP {code}")
         self.reply(code)
 
     def log_message(self, *args):  # silence the default per-request log
@@ -111,10 +119,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def queue_test_labels():
     while True:
-        input()
+        text = input().strip()
+        pages = int(text) if text.isdigit() and int(text) > 0 else 1
         name = f"test-{datetime.now():%H%M%S}.bin"
-        (JOBS / name).write_bytes(test_label(tape_mm))
-        log(f"job {name}: queued test label for {tape_mm} mm tape")
+        (JOBS / name).write_bytes(test_label(tape_mm, pages))
+        log(f"job {name}: queued test job, {pages} label(s) for {tape_mm} mm tape")
 
 
 if __name__ == "__main__":
@@ -123,6 +132,6 @@ if __name__ == "__main__":
         s.connect(("8.8.8.8", 80))  # no packet is sent; picks the LAN interface
         ip = s.getsockname()[0]
     log(f'mock backend: set "server": "http://{ip}:{PORT}" in data/config.json')
-    log(f"drop .bin jobs into {JOBS}, or press Enter to queue a test label")
+    log(f"drop .bin jobs into {JOBS}, or press Enter to queue a test label (n + Enter: n labels)")
     threading.Thread(target=queue_test_labels, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

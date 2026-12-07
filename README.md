@@ -65,7 +65,7 @@ The loader takes any `fs::FS`. To read the config from an SD card instead, repla
 python3 tools/mock_backend.py   # prints the URL to put into "server" in data/config.json, then uploadfs
 ```
 
-Press Enter to queue a test label, or drop a `.bin` PT-P700 command stream into `tools/jobs/`. Finished jobs move to `tools/jobs/done/` with the result in the file name. No auth, no TLS: for testing only.
+Press Enter to queue a test label (type a number first, e.g. `2` + Enter, for a multi-label job), or drop a `.bin` PT-P700 command stream into `tools/jobs/`. Finished jobs move to `tools/jobs/done/` with the result in the file name. No auth, no TLS: for testing only.
 
 ## Status LED
 

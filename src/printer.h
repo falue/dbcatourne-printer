@@ -21,9 +21,12 @@ public:
   void begin();
   // Handles plug/unplug, then queries the printer (ESC i S). Prints nothing.
   Status status();
-  // Sends a printer-ready byte stream (one label) and waits for the printer's
-  // "printing completed" status. Returns nullptr on success, else an error code.
-  const char *print(const uint8_t *data, size_t len);
+  struct PrintResult {
+    const char *error;  // nullptr on success, else an error code
+    uint16_t printed;   // labels the printer confirmed
+  };
+  // Sends a printer-ready byte stream of `labels` pages and waits for a "printing completed" status per page.
+  PrintResult print(const uint8_t *data, size_t len, uint16_t labels);
 
 private:
   static constexpr uint16_t VID = 0x04F9, PID = 0x2061;  // PT-P700 in printer mode

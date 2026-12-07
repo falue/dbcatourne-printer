@@ -16,7 +16,7 @@ What the backend must implement for this firmware. All requests go to `<server>/
   "tapeColor": 1,
   "textColor": 8,
   "printerError": null,
-  "firmware": "0.3.0"
+  "firmware": "0.4.0"
 }
 ```
 
@@ -45,7 +45,8 @@ The heartbeat does not say which tape is expected. The backend compares `tapeWid
   - Header `X-Job-Id: <unique id>`.
   - Header `Content-Length` (required, max 128 KiB).
   - Header `X-Tape-Colors: 6,65,96,145` (optional, firmware ≥ 0.3.0): the `tapeColor` codes this label may be printed on, comma-separated decimals. Right before printing, the ESP reads a fresh printer status; if the tape colour is not in the list, it does not print, sends a heartbeat with the new tape and reports `failed` with `WRONG_TAPE_COLOR`. Leave the header out to print on any tape, e.g. after the user confirmed "print anyway".
-  - Body `application/octet-stream`: the complete PT-P700 command stream for **one label** (invalidate, initialize, raster mode, raster lines, then print with feed `0x1A`). The ESP sends it to the printer byte for byte.
+  - Header `X-Label-Count: <n>` (optional, firmware ≥ 0.4.0): how many labels (pages) the body holds. Missing means 1.
+  - Body `application/octet-stream`: the complete PT-P700 command stream for **one or more labels**: invalidate, initialize, raster mode, then one page block per label (print information `ESC i z` with page byte 0 for the first page and 1 for the others, auto cut, margin, compression, raster lines). Every page but the last ends with `0x0C` (print without feeding), the last with `0x1A` (print with feeding). The ESP sends it to the printer byte for byte and waits for a "printing completed" status per label.
 
   Only offer jobs in state `queued`, oldest first. Handing out a job must not change its state. The ESP claims it explicitly.
 
@@ -56,8 +57,10 @@ The heartbeat does not say which tape is expected. The backend compares `tapeWid
 | Body | When | Transition |
 |---|---|---|
 | `{"status":"printing"}` | claim, sent right before the bytes go to USB | `queued → printing` |
-| `{"status":"printed"}` | the printer reported "printing completed" | `printing → printed` |
-| `{"status":"failed","error":"<code>"}` | see below | `queued/printing → failed` |
+| `{"status":"printed"}` | the printer reported "printing completed" for every label | `printing → printed` |
+| `{"status":"failed","error":"<code>","printed":<n>}` | see below | `queued/printing → failed` |
+
+`printed` (firmware ≥ 0.4.0) is the number of labels the printer completed before the failure, `0` if none. Older firmware leaves it out.
 
 Reply `200` if accepted. Reply `409` if the transition is not allowed (for example a cancelled job, or a job already claimed or final), and `404` for unknown jobs. The ESP only prints after a `200` on the claim. A claim for a job that is already `printing` by this device must also return `409`, so that the job is never printed twice.
 
@@ -67,7 +70,7 @@ A job reaches `failed` for one of these reasons:
 - `WRONG_TAPE_COLOR`: the loaded tape colour is not in the job's `X-Tape-Colors`. `failed` straight from `queued`, nothing was printed.
 - `JOB_TOO_LARGE`: the job is over 128 KiB or the ESP ran out of memory.
 - `USB_WRITE_FAILED`, `PRINTER_OFF`, or a printer error flag during the print.
-- `UNCONFIRMED`: all bytes were sent, but no completion status arrived within 60 s. A label may or may not exist. Do not retry automatically.
+- `UNCONFIRMED`: all bytes were sent, but a label's completion status did not arrive within 60 s (the timeout restarts after each completed label). Label `printed + 1` may or may not exist. Do not retry automatically.
 
 The ESP fetches no new job until the backend accepts the final `printed`/`failed` report. It retries that report every 5 s and drops it only on `404`/`409`.
 

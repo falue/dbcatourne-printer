@@ -232,18 +232,25 @@ Printer::Status Printer::status() {
   return {.connected = true, .error = "NO_STATUS"};
 }
 
-const char *Printer::print(const uint8_t *data, size_t len) {
+Printer::PrintResult Printer::print(const uint8_t *data, size_t len, uint16_t labels) {
   std::lock_guard lock(mutex);
-  if (iface < 0) return "NOT_CONNECTED";
-  if (!write(data, len)) return "USB_WRITE_FAILED";
+  if (iface < 0) return {"NOT_CONNECTED", 0};
+  if (!write(data, len)) return {"USB_WRITE_FAILED", 0};
   uint8_t s[32];
-  while (readStatus(s, PRINT_TIMEOUT_MS)) {
-    if (s[S_TYPE] == TYPE_COMPLETED) return nullptr;
-    if (s[S_TYPE] == TYPE_ERROR) {
+  uint16_t printed = 0;
+  for (uint32_t start = millis(), elapsed; printed < labels;) {  // the timeout restarts per label
+    // Bytes sent, but no completion status: the next label may or may not exist.
+    if ((elapsed = millis() - start) >= PRINT_TIMEOUT_MS || !readStatus(s, PRINT_TIMEOUT_MS - elapsed))
+      return {"UNCONFIRMED", printed};
+    if (s[S_TYPE] == TYPE_COMPLETED) {
+      printed++;
+      start = millis();
+    } else if (s[S_TYPE] == TYPE_ERROR) {
       const char *error = errorCode(s);
-      return error ? error : "PRINTER_ERROR";
+      return {error ? error : "PRINTER_ERROR", printed};
+    } else if (s[S_TYPE] == TYPE_OFF) {
+      return {"PRINTER_OFF", printed};
     }
-    if (s[S_TYPE] == TYPE_OFF) return "PRINTER_OFF";
   }
-  return "UNCONFIRMED";  // bytes sent, but no completion status: the label may or may not exist
+  return {nullptr, printed};
 }

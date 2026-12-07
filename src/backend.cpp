@@ -20,6 +20,7 @@ esp_err_t Backend::onEvent(esp_http_client_event_t *e) {
   auto *self = static_cast<Backend *>(e->user_data);
   if (!strcasecmp(e->header_key, "X-Job-Id")) self->jobId = e->header_value;
   else if (!strcasecmp(e->header_key, "X-Tape-Colors")) self->tapeColors = e->header_value;
+  else if (!strcasecmp(e->header_key, "X-Label-Count")) self->labelCount = e->header_value;
   return ESP_OK;
 }
 
@@ -49,17 +50,20 @@ int Backend::heartbeat(const Printer::Status &st) {
   return post("/heartbeat", json);
 }
 
-int Backend::report(const String &id, const char *status, const char *error) {
+int Backend::report(const String &id, const char *status, const char *error, uint16_t printed) {
   JsonDocument doc;
   doc["status"] = status;
-  if (error) doc["error"] = error;
+  if (error) {
+    doc["error"] = error;
+    doc["printed"] = printed;
+  }
   String json;
   serializeJson(doc, json);
   return post("/jobs/" + id, json);
 }
 
 int Backend::nextJob(Job &job) {
-  jobId = tapeColors = "";
+  jobId = tapeColors = labelCount = "";
   esp_http_client_set_url(http, (base + "/jobs/next?wait=" + POLL_WAIT_S).c_str());
   esp_http_client_set_method(http, HTTP_METHOD_GET);
   int status = -1;
@@ -69,6 +73,7 @@ int Backend::nextJob(Job &job) {
     if (status == 200) {
       job.id = jobId;
       job.len = len > 0 ? len : 0;
+      job.labels = std::clamp(labelCount.toInt(), 1L, long(UINT16_MAX));  // missing or invalid: 1
       for (const char *p = tapeColors.c_str(); *p;) {  // comma-separated decimal codes
         char *end;
         long c = strtol(p, &end, 10);
